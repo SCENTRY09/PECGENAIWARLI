@@ -14,18 +14,10 @@ import gradio as gr
 import tensorflow as tf
 from PIL import Image
 
-# ZeroGPU decorator — allocates GPU per request on HF Spaces ZeroGPU
-# Falls back to a no-op if not running on HF Spaces
-try:
-    import spaces
-    HF_SPACES = True
-except ImportError:
-    # Running locally — create a no-op decorator
-    class spaces:
-        @staticmethod
-        def GPU(fn):
-            return fn
-    HF_SPACES = False
+# ZeroGPU — import spaces and keep the decorator so HF Spaces is happy.
+# The decorator is required even on ZeroGPU hardware. TF will run on CPU
+# (no CUDA device is present on ZeroGPU containers at startup).
+import spaces
 
 # ── scikit-image SSIM (optional, falls back to numpy) ──────────────────────
 try:
@@ -373,29 +365,17 @@ THEME = gr.themes.Base(
     secondary_hue="amber",
     neutral_hue="slate",
     font=gr.themes.GoogleFont("Inter"),
-).set(
-    body_background_fill="#0F1013",
-    body_text_color="#F3EFE8",
-    block_background_fill="#1C1F27",
-    block_border_color="#2B2F3A",
-    block_label_text_color="#9A968F",
-    input_background_fill="#1F222A",
-    button_primary_background_fill="linear-gradient(90deg, #B5651D, #E08D3C)",
-    button_primary_text_color="#FFF8EE",
 )
 
 with gr.Blocks(
-    theme=THEME,
     title="Warli Generative AI",
+    theme=THEME,
     css="""
     .gradio-container { max-width: 1200px; margin: auto; }
     .hero { background: linear-gradient(120deg,#7A3B1E,#B5651D,#D98A3D);
             padding: 24px 32px; border-radius: 14px; margin-bottom: 20px; }
     .hero h1 { color:#fff; font-size:2rem; margin:0 0 6px; font-weight:800; }
     .hero p  { color:#FFF3E2; font-size:1rem; margin:0; }
-    .metric-box { background:#1C1F27; border:1px solid #2B2F3A;
-                  border-left:4px solid #E08D3C; border-radius:10px;
-                  padding:10px 14px; }
     footer { display:none !important; }
     """
 ) as demo:

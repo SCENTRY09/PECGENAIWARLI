@@ -1,15 +1,22 @@
 import os
+import io
 import json
 import copy
 import time
+import zipfile
 from datetime import datetime
+from dataclasses import asdict
 
 import numpy as np
 import pandas as pd
+import matplotlib
+import matplotlib.pyplot as plt
 import streamlit as st
 import tensorflow as tf
 
 from PIL import Image
+
+matplotlib.use("Agg")   # non-interactive backend — safe for Streamlit servers
 
 # ============================================================
 # AUTO-DOWNLOAD MODELS FROM HUGGING FACE HUB
@@ -698,6 +705,8 @@ with st.sidebar:
         ("🔄", "Autoencoder"),
         ("✨", "Variational Autoencoder"),
         ("🧠", "Transformer"),
+        ("🎲", "AI Variation Generator"),
+        ("📐", "Warli Grammar Analyzer"),
         ("📊", "Performance Dashboard"),
     ]:
         st.markdown(
@@ -768,6 +777,8 @@ st.markdown(
             <span class="warli-badge">🖼️ Autoencoder</span>
             <span class="warli-badge">✨ Variational Autoencoder</span>
             <span class="warli-badge">🧠 Transformer</span>
+            <span class="warli-badge">🎲 AI Variation Generator</span>
+            <span class="warli-badge">📐 Grammar Analyzer</span>
             <span class="warli-badge">📊 Performance Analytics</span>
         </div>
     </div>
@@ -808,13 +819,35 @@ st.divider()
 
 
 # ============================================================
+# IMPORT VAE VARIATION GENERATOR
+# ============================================================
+try:
+    from features.vae_variation import generate_variations
+    VAE_VARIATION_AVAILABLE = True
+except ImportError:
+    VAE_VARIATION_AVAILABLE = False
+
+# ============================================================
+# IMPORT WARLI GRAMMAR ANALYZER
+# ============================================================
+try:
+    from features.warli_grammar import analyze_image, AnalysisConfig
+    from features.structural_comparison import plot_composition_heatmap, create_comparison_summary
+    GRAMMAR_ANALYZER_AVAILABLE = True
+except ImportError:
+    GRAMMAR_ANALYZER_AVAILABLE = False
+
+
+# ============================================================
 # TABS
 # ============================================================
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "🔄 Autoencoder",
     "✨ VAE",
     "🧠 Transformer",
+    "🎲 AI Variation Generator",
+    "📐 Warli Grammar Analyzer",
     "📊 Performance Dashboard",
     "ℹ️ Model Information",
 ])
@@ -868,6 +901,8 @@ with tab1:
                     "mse": mse_v, "mae": mae_v, "psnr": psnr_v,
                     "ssim": ssim_v, "latency_ms": ae_ms,
                 })
+                # Store for Grammar Analyzer
+                st.session_state["ae_output"] = ae_out
             except Exception as e:
                 st.error("Autoencoder inference failed.")
                 st.exception(e)
@@ -934,8 +969,9 @@ with tab2:
                     "ssim": ssim_v, "latency_ms": vae_ms, "kl_divergence": kl,
                 })
 
-                # cache for generation
+                # cache for generation and Grammar Analyzer
                 st.session_state["vae_input_image"] = input_image
+                st.session_state["vae_output"] = vae_out
 
             except Exception as e:
                 st.error("VAE reconstruction failed.")
@@ -1024,6 +1060,8 @@ with tab3:
                         "mse": mse_v, "mae": mae_v, "psnr": psnr_v,
                         "ssim": ssim_v, "latency_ms": tr_ms,
                     })
+                    # Store for Grammar Analyzer
+                    st.session_state["transformer_output"] = tr_out
 
                 st.markdown('<div class="section-title">Feature Analysis</div>', unsafe_allow_html=True)
                 f1, f2, f3, f4 = st.columns(4)
@@ -1054,10 +1092,454 @@ with tab3:
 
 
 # ──────────────────────────────────────────────────────────────
-# TAB 4 — PERFORMANCE DASHBOARD
+# TAB 4 — AI VARIATION GENERATOR
 # ──────────────────────────────────────────────────────────────
 
 with tab4:
+    st.header("🎲 AI Variation Generator")
+    st.write(
+        "Generate multiple Warli-inspired artistic variations from your uploaded image "
+        "by sampling from the VAE's learned latent space. Control the degree of variation "
+        "to create subtle refinements or bold new interpretations."
+    )
+
+    if not VAE_VARIATION_AVAILABLE:
+        st.error(
+            "❌ VAE Variation Generator module not found. "
+            "Ensure `features/vae_variation.py` is present."
+        )
+    elif not models_loaded or not model_status.get("VAE Encoder") or not model_status.get("VAE Decoder"):
+        st.warning(
+            "⚠️ VAE models are not loaded. The variation generator requires both "
+            "encoder and decoder to function."
+        )
+    else:
+        st.markdown('<div class="section-title">Input Image</div>', unsafe_allow_html=True)
+        col_preview = st.columns([1, 2, 1])
+        with col_preview[1]:
+            st.image(pil_image, caption="Original Artwork", use_container_width=True)
+
+        st.markdown('<div class="section-title">Generation Settings</div>', unsafe_allow_html=True)
+        
+        col_settings = st.columns([1, 1])
+        with col_settings[0]:
+            num_variations = st.selectbox(
+                "Number of variations",
+                options=[2, 4, 6, 8],
+                index=1,  # default: 4
+                help="How many variations to generate in one batch"
+            )
+        
+        with col_settings[1]:
+            # Variation strength with preset values
+            strength_presets = {
+                "Low (0.3)": 0.3,
+                "Moderate (0.7)": 0.7,
+                "Normal (1.0)": 1.0,
+                "Strong (1.5)": 1.5
+            }
+            strength_label = st.selectbox(
+                "Variation strength",
+                options=list(strength_presets.keys()),
+                index=2,  # default: Normal (1.0)
+                help=(
+                    "Controls diversity:\n"
+                    "• Low: Subtle changes, high similarity\n"
+                    "• Moderate: Balanced diversity\n"
+                    "• Normal: Standard sampling\n"
+                    "• Strong: High diversity, may reduce quality"
+                )
+            )
+            alpha = strength_presets[strength_label]
+
+        st.info(
+            f"ℹ️ **Variation strength: {strength_label}** — "
+            "Stronger variation increases diversity but may reduce similarity to the input and affect output quality."
+        )
+
+        generate_btn = st.button("🎨 Generate Variations", key="variation_gen_btn", type="primary")
+
+        if generate_btn:
+            with st.spinner(f"Generating {num_variations} variations (alpha={alpha})…"):
+                try:
+                    import time as time_module
+                    t0 = time_module.perf_counter()
+                    
+                    variations = generate_variations(
+                        encoder=encoder,
+                        decoder=decoder,
+                        image=input_image,
+                        num_variations=num_variations,
+                        alpha=alpha,
+                        seed=None  # Allow stochastic generation each time
+                    )
+                    
+                    total_time_ms = (time_module.perf_counter() - t0) * 1000
+                    avg_time_ms = total_time_ms / num_variations
+
+                    st.success(f"✅ Generated {num_variations} variations in {total_time_ms:.1f} ms (avg {avg_time_ms:.1f} ms per image)")
+
+                    st.markdown('<div class="section-title">Generated Variations</div>', unsafe_allow_html=True)
+                    
+                    # Display in responsive grid
+                    num_cols = 2 if num_variations <= 4 else 4
+                    cols = st.columns(num_cols)
+                    
+                    for i, var_image in enumerate(variations):
+                        with cols[i % num_cols]:
+                            st.image(var_image, caption=f"Variation {i+1}", use_container_width=True)
+                            
+                            # Individual download button
+                            buf = io.BytesIO()
+                            var_image.save(buf, format='PNG')
+                            buf.seek(0)
+                            st.download_button(
+                                label=f"💾 Download #{i+1}",
+                                data=buf,
+                                file_name=f"warli_variation_{i+1}.png",
+                                mime="image/png",
+                                key=f"download_var_{i}"
+                            )
+
+                    # Download all as ZIP
+                    st.markdown('<div class="section-title">Batch Download</div>', unsafe_allow_html=True)
+                    
+                    zip_buf = io.BytesIO()
+                    with zipfile.ZipFile(zip_buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+                        for i, var_image in enumerate(variations):
+                            img_buf = io.BytesIO()
+                            var_image.save(img_buf, format='PNG')
+                            zf.writestr(f"warli_variation_{i+1}.png", img_buf.getvalue())
+                    zip_buf.seek(0)
+                    
+                    st.download_button(
+                        label=f"📦 Download All {num_variations} Variations (ZIP)",
+                        data=zip_buf,
+                        file_name="warli_variations.zip",
+                        mime="application/zip",
+                        key="download_all_variations"
+                    )
+
+                    # Log performance
+                    log_performance("VAE Variation Generator", {
+                        "num_variations": num_variations,
+                        "alpha": alpha,
+                        "latency_ms": avg_time_ms,
+                        "total_time_ms": total_time_ms,
+                    })
+                    # Store for Grammar Analyzer
+                    st.session_state["vae_variations"] = variations
+
+                except Exception as e:
+                    st.error("❌ Variation generation failed.")
+                    st.exception(e)
+
+        # Technical details expander
+        with st.expander("🔍 How it works"):
+            st.markdown(
+                """
+                **Latent Space Sampling**
+                
+                1. **Encode**: The input image is encoded into a probabilistic latent space 
+                   representation with shape `[1, 32, 32, 16]`, where each spatial location 
+                   has a mean (`z_mean`) and log-variance (`z_log_var`).
+                
+                2. **Sample**: Multiple latent vectors are sampled using the reparameterization 
+                   trick: `z = z_mean + alpha × exp(0.5 × z_log_var) × ε`, where `ε ~ N(0, 1)` 
+                   is random noise and `alpha` controls variation strength.
+                
+                3. **Decode**: Each sampled latent vector is independently decoded into a 
+                   256×256×3 RGB image, producing diverse but semantically related outputs.
+                
+                **Variation Strength (`alpha`)**
+                - `alpha = 0.0`: No noise → all variations identical (sanity check)
+                - `alpha = 0.3`: Low noise → subtle variations, high fidelity
+                - `alpha = 1.0`: Normal sampling → balanced diversity and quality
+                - `alpha > 1.5`: High noise → maximum diversity, potential quality loss
+                
+                **Note**: This is not pure prior sampling (which would use `z ~ N(0, 1)` 
+                without encoding). Variations are anchored to the input image's latent 
+                distribution, ensuring outputs remain stylistically related to the original.
+                """
+            )
+
+
+# ──────────────────────────────────────────────────────────────
+# TAB 5 — WARLI GRAMMAR ANALYZER
+# ──────────────────────────────────────────────────────────────
+
+with tab5:
+    st.header("📐 Warli Grammar Analyzer")
+    st.write(
+        "Analyze the visual structure of a Warli-style image using classical computer vision. "
+        "This tool measures geometric shapes, composition, and edge characteristics. "
+        "It does not use any deep learning model and makes no claim about cultural meaning or artistic quality."
+    )
+
+    if not GRAMMAR_ANALYZER_AVAILABLE:
+        st.error(
+            "❌ Grammar Analyzer module not found. "
+            "Ensure `features/warli_grammar.py` and `features/structural_comparison.py` exist."
+        )
+    else:
+        # ── Image selector ──────────────────────────────────────
+        st.markdown('<div class="section-title">Select Image to Analyze</div>', unsafe_allow_html=True)
+
+        available_images = {"Original Upload": pil_image}
+        if "ae_output" in st.session_state:
+            available_images["Autoencoder Output"] = Image.fromarray(
+                (np.clip(st.session_state["ae_output"], 0, 1) * 255).astype(np.uint8)
+            )
+        if "vae_output" in st.session_state:
+            available_images["VAE Output"] = Image.fromarray(
+                (np.clip(st.session_state["vae_output"], 0, 1) * 255).astype(np.uint8)
+            )
+        if "transformer_output" in st.session_state:
+            available_images["Transformer Output"] = Image.fromarray(
+                (np.clip(st.session_state["transformer_output"], 0, 1) * 255).astype(np.uint8)
+            )
+        for _i, _var in enumerate(st.session_state.get("vae_variations", [])[:4]):
+            available_images[f"VAE Variation {_i + 1}"] = _var
+
+        image_choice = st.selectbox(
+            "Image source",
+            options=list(available_images.keys()),
+            help="Run models in their respective tabs first to unlock more options here.",
+        )
+        selected_pil = available_images[image_choice]
+
+        _prev_col1, _prev_col2, _prev_col3 = st.columns([1, 2, 1])
+        with _prev_col2:
+            st.image(selected_pil, caption=f"Selected: {image_choice}", use_container_width=True)
+
+        # ── Settings ────────────────────────────────────────────
+        st.markdown('<div class="section-title">Settings</div>', unsafe_allow_html=True)
+
+        with st.expander("⚙️ Advanced settings", expanded=False):
+            _sc1, _sc2 = st.columns(2)
+            with _sc1:
+                _min_area = st.slider(
+                    "Minimum shape area (px)", 30, 600, 100, 10,
+                    help="Shapes with fewer pixels than this are ignored.",
+                )
+                _circularity = st.slider(
+                    "Circularity threshold", 0.50, 0.95, 0.75, 0.05,
+                    help="Ratio 4πA/P² at or above this value → classified as circle. "
+                         "A perfect circle scores 1.0.",
+                )
+            with _sc2:
+                _epsilon = st.slider(
+                    "Contour approximation ε", 0.01, 0.10, 0.04, 0.01,
+                    help="Fraction of perimeter used as approximation tolerance. "
+                         "Lower = more vertices retained.",
+                )
+                _thresh_method = st.selectbox(
+                    "Threshold method",
+                    ["otsu", "adaptive"],
+                    help="Otsu works well for bimodal histograms; "
+                         "adaptive handles uneven lighting.",
+                )
+
+        grammar_config = AnalysisConfig(
+            min_area=_min_area,
+            approx_epsilon=_epsilon,
+            circularity_threshold=_circularity,
+        )
+
+        # ── Run analysis ────────────────────────────────────────
+        @st.cache_data(show_spinner=False)
+        def _cached_analysis(img_bytes: bytes, cfg_tuple: tuple) -> dict:
+            """Cache analysis on (image bytes, config tuple) so re-clicks are free."""
+            from features.warli_grammar import analyze_image, AnalysisConfig
+            import numpy as np
+            from PIL import Image as _PILImage
+            import io as _io
+            _img = _PILImage.open(_io.BytesIO(img_bytes)).convert("RGB")
+            _arr = np.array(_img)
+            _cfg = AnalysisConfig(**dict(cfg_tuple))
+            return analyze_image(_arr, config=_cfg)
+
+        if st.button("🔍 Run Analysis", key="grammar_btn", type="primary"):
+            with st.spinner("Analysing image structure…"):
+                try:
+                    _buf = io.BytesIO()
+                    selected_pil.save(_buf, format="PNG")
+                    _img_bytes = _buf.getvalue()
+                    _cfg_tuple = tuple(sorted(asdict(grammar_config).items()))
+
+                    result = _cached_analysis(_img_bytes, _cfg_tuple)
+
+                    # Store result in session state keyed by image name
+                    if "grammar_results" not in st.session_state:
+                        st.session_state["grammar_results"] = {}
+                    st.session_state["grammar_results"][image_choice] = result
+
+                except Exception as _exc:
+                    st.error("❌ Grammar analysis failed.")
+                    st.exception(_exc)
+
+        # ── Display (persists until a new image is uploaded) ────
+        _result = (st.session_state.get("grammar_results") or {}).get(image_choice)
+
+        if _result is not None:
+
+            # Warnings
+            for _w in _result.get("warnings", []):
+                st.warning(f"⚠️ {_w}")
+
+            st.success("Analysis complete.")
+
+            # ── Visualisations ───────────────────────────────────
+            st.markdown('<div class="section-title">Visual Analysis</div>', unsafe_allow_html=True)
+
+            _vc1, _vc2, _vc3 = st.columns(3)
+            with _vc1:
+                st.image(_result["annotated_image"],
+                         caption="Detected candidate shapes", use_container_width=True)
+                st.caption(
+                    "Red = triangle  |  Green = quadrilateral  |  "
+                    "Blue = circle  |  Cyan = other polygon"
+                )
+            with _vc2:
+                st.image(_result["binary_mask"],
+                         caption=f"Foreground mask  ({_result['polarity']})",
+                         use_container_width=True)
+            with _vc3:
+                st.image(_result["edge_map"],
+                         caption="Edge map (Canny)",
+                         use_container_width=True)
+
+            # ── Shape counts ──────────────────────────────────────
+            st.markdown('<div class="section-title">Candidate Shape Counts</div>', unsafe_allow_html=True)
+            _m1, _m2, _m3, _m4, _m5 = st.columns(5)
+            with _m1: metric_card("Triangles",       str(_result["triangle_count"]),      "3-vertex contours")
+            with _m2: metric_card("Quadrilaterals",  str(_result["quadrilateral_count"]), "4-vertex contours")
+            with _m3: metric_card("Circles",         str(_result["circle_count"]),        "High circularity")
+            with _m4: metric_card("Other Polygons",  str(_result["other_polygon_count"]), "5+ vertices")
+            with _m5:
+                _total = (_result["triangle_count"] + _result["quadrilateral_count"]
+                          + _result["circle_count"] + _result["other_polygon_count"])
+                metric_card("Total Shapes", str(_total), "All candidates")
+
+            # ── Composition metrics ────────────────────────────────
+            st.markdown('<div class="section-title">Composition Metrics</div>', unsafe_allow_html=True)
+            _occ = _result["foreground_occupancy"]
+            _c1, _c2, _c3 = st.columns(3)
+            with _c1:
+                metric_card(
+                    "Foreground Occupancy",
+                    f"{_occ['occupancy_percent']:.1f}%",
+                    f"{_occ['foreground_pixels']:,} / {_occ['foreground_pixels'] + _occ['background_pixels']:,} px",
+                )
+            with _c2:
+                metric_card(
+                    "Edge Density",
+                    f"{_result['edge_density']:.2f}%",
+                    "Structural complexity indicator",
+                )
+            with _c3:
+                metric_card(
+                    "Polarity",
+                    _result["polarity"],
+                    "Auto-detected foreground/background",
+                )
+
+            # ── Composition heatmap ────────────────────────────────
+            st.markdown('<div class="section-title">Spatial Distribution Grid</div>', unsafe_allow_html=True)
+            _hm_fig = plot_composition_heatmap(
+                _result["composition_grid"],
+                title=f"3×3 Composition Grid — {image_choice}",
+            )
+            st.pyplot(_hm_fig)
+            plt.close(_hm_fig)
+            st.caption(
+                "Each cell shows the percentage of foreground pixels in that region of the image. "
+                "No layout is judged as better or worse than another."
+            )
+
+            # ── Metric explanations ───────────────────────────────
+            with st.expander("📖 What these metrics mean (and their limits)"):
+                st.markdown("""
+**Candidate Shape Detection**
+Contours are found in the foreground mask and approximated as polygons.
+- **Triangle**: approximated contour has exactly 3 vertices
+- **Quadrilateral**: approximated contour has exactly 4 vertices
+- **Circle**: circularity ratio 4πA/P² ≥ threshold (default 0.75)
+- **Other polygon**: everything else that passes the size filter
+
+These are *candidate* labels based purely on geometry. A triangle is not assumed to be a human figure; a circle is not assumed to be a drum. The labels carry no cultural or symbolic meaning.
+
+**Foreground Occupancy**
+Percentage of pixels classified as foreground after Otsu (or adaptive) thresholding with Gaussian blur and morphological cleaning. Sensitive to background texture, lighting gradients, and canvas colour.
+
+**Edge Density**
+Fraction of pixels detected as edges by the Canny detector. A higher number indicates more structural complexity (more lines and boundaries), not higher artistic quality.
+
+**Spatial Distribution Grid**
+The image is divided into a 3×3 grid. Each cell value is the foreground occupancy of that sub-region. This shows *where* content is concentrated — it does not prescribe an ideal layout.
+
+**Known limits**
+- Results change with the threshold settings above
+- Coloured Warli paintings (orange/yellow backgrounds) often segment differently from traditional white-on-mud paintings
+- Complex, overlapping figures may merge into a single contour
+- The reference dataset is small (~97 training images, 4 test images) — no results should be treated as statistically reliable benchmarks
+""")
+
+            # ── Downloads ─────────────────────────────────────────
+            st.markdown('<div class="section-title">Export</div>', unsafe_allow_html=True)
+            _dl1, _dl2 = st.columns(2)
+
+            with _dl1:
+                _ann_buf = io.BytesIO()
+                Image.fromarray(_result["annotated_image"]).save(_ann_buf, format="PNG")
+                st.download_button(
+                    label="💾 Download annotated image (PNG)",
+                    data=_ann_buf.getvalue(),
+                    file_name=f"warli_grammar_{image_choice.lower().replace(' ', '_')}.png",
+                    mime="image/png",
+                    key="grammar_dl_img",
+                )
+
+            with _dl2:
+                _json_payload = {
+                    "image_name":          image_choice,
+                    "triangle_count":      _result["triangle_count"],
+                    "quadrilateral_count": _result["quadrilateral_count"],
+                    "circle_count":        _result["circle_count"],
+                    "other_polygon_count": _result["other_polygon_count"],
+                    "foreground_occupancy": _result["foreground_occupancy"],
+                    "composition_grid":    _result["composition_grid"].tolist(),
+                    "edge_density":        _result["edge_density"],
+                    "polarity":            _result["polarity"],
+                    "warnings":            _result["warnings"],
+                    "config":              _result["config"],
+                }
+                st.download_button(
+                    label="📄 Download results (JSON)",
+                    data=json.dumps(_json_payload, indent=2),
+                    file_name=f"warli_grammar_{image_choice.lower().replace(' ', '_')}.json",
+                    mime="application/json",
+                    key="grammar_dl_json",
+                )
+
+        # ── Structural comparison table ────────────────────────────
+        _all_results = st.session_state.get("grammar_results", {})
+        if len(_all_results) > 1:
+            st.markdown('<div class="section-title">Structural Comparison — This Session</div>',
+                        unsafe_allow_html=True)
+            st.caption(
+                "Only images analysed with the same settings are directly comparable. "
+                "Changing thresholds between runs will affect counts."
+            )
+            _cmp_data = create_comparison_summary(_all_results)
+            st.dataframe(pd.DataFrame(_cmp_data), use_container_width=True, hide_index=True)
+
+
+# ──────────────────────────────────────────────────────────────
+# TAB 6 — PERFORMANCE DASHBOARD
+# ──────────────────────────────────────────────────────────────
+
+with tab6:
     st.header("📊 Performance Dashboard")
     st.write("Consolidated metrics for every model run this session.")
 
@@ -1114,10 +1596,10 @@ with tab4:
 
 
 # ──────────────────────────────────────────────────────────────
-# TAB 5 — MODEL INFORMATION
+# TAB 7 — MODEL INFORMATION
 # ──────────────────────────────────────────────────────────────
 
-with tab5:
+with tab7:
     st.header("Model Information")
 
     st.subheader("Autoencoder")
